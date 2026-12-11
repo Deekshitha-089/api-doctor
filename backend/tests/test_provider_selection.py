@@ -11,6 +11,7 @@ from app.llm.providers import factory, groq
 from app.llm.providers.base import ProviderError
 from app.llm.providers.gemini import GeminiProvider
 from app.llm.providers.groq import GroqProvider, GroqProviderError
+from app.llm.schemas import AIAnalysis
 
 
 BASE_REPORT = {
@@ -172,6 +173,7 @@ def test_groq_adapter_uses_plain_text_json_instruction_and_closes(monkeypatch):
         assert field in system_instruction
     assert "JSON boolean true" in system_instruction
     assert "one short evidence string copied exactly" in system_instruction
+    assert "Do not paraphrase, normalize, or infer evidence" in system_instruction
     assert "one recommended action, and one limitation" in system_instruction
     assert "confidence must be a JSON number from 0 to 1" in system_instruction
     assert request["include_reasoning"] is False
@@ -303,6 +305,11 @@ def test_groq_provider_enforces_timeout_and_closes_client(monkeypatch):
     "raw_output,expected_reason",
     [
         ("not-json", "invalid_output"),
+        ("```json\n" + output_json() + "\n```", "invalid_output"),
+        ("Here is the result: " + output_json(), "invalid_output"),
+        (output_json() + "\nThis is the result.", "invalid_output"),
+        (output_json()[:-2], "invalid_output"),
+        (output_json().replace('"summary":', '"overview":'), "invalid_output"),
         (output_json(confidence=3), "invalid_output"),
         (output_json(evidence=["not present in diagnostics"]), "invalid_output"),
     ],
@@ -322,6 +329,24 @@ def test_groq_service_rejects_malformed_invalid_or_ungrounded_output(monkeypatch
 
     assert result.available is False
     assert result.reason == expected_reason
+
+
+def test_groq_pydantic_valid_but_ungrounded_evidence_is_rejected(monkeypatch):
+    settings = groq_settings()
+    monkeypatch.setattr(service, "get_settings", lambda: settings)
+    raw_output = output_json(evidence=["The database was unavailable."])
+    AIAnalysis.model_validate_json(raw_output)
+
+    class ProviderWithObservedOutput:
+        async def generate(self, prompt):
+            return raw_output
+
+    monkeypatch.setattr(service, "create_provider", lambda selected: ProviderWithObservedOutput())
+    result = asyncio.run(service.analyze_diagnostic(BASE_REPORT))
+
+    assert result.available is False
+    assert result.reason == "invalid_output"
+    assert "evidence-grounding validation" in result.message
 
 
 def test_groq_service_returns_successful_existing_analysis_schema(monkeypatch):

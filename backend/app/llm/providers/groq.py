@@ -22,7 +22,7 @@ class GroqProviderError(ProviderError):
 
 GROQ_JSON_OUTPUT_INSTRUCTION = """Return exactly one valid JSON object and nothing outside it. Include all and only these fields: available, summary, likely_cause, evidence, recommended_actions, confidence, limitations.
 Set available to the JSON boolean true. summary and likely_cause must be strings of at most 600 characters each.
-Keep the analysis concise: use one short evidence string copied exactly from the diagnostic evidence, one recommended action, and one limitation. Each must be a one-item JSON array of strings.
+Keep the analysis concise: use one short evidence string copied exactly from a value in the supplied diagnostic evidence, one recommended action, and one limitation. Each must be a one-item JSON array of strings. Do not paraphrase, normalize, or infer evidence; use no text from these instructions as evidence.
 confidence must be a JSON number from 0 to 1 inclusive, not a string or percentage."""
 
 

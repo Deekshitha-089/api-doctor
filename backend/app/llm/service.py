@@ -1,6 +1,7 @@
 """Provider-independent orchestration and graceful fallback for AI analysis."""
 
 import json
+import logging
 from typing import Any, Dict
 
 from pydantic import ValidationError
@@ -24,9 +25,11 @@ _UNAVAILABLE_MESSAGES = {
     "network_error": "AI analysis is unavailable because the provider could not be reached.",
     "provider_error": "AI analysis is unavailable because the provider request failed.",
     "empty_response": "AI analysis is unavailable because the provider returned no content.",
-    "invalid_output": "AI analysis is unavailable because the provider response was not valid supported JSON.",
+    "invalid_output": "AI analysis is unavailable because the provider response failed JSON, schema, or evidence-grounding validation.",
     "input_too_large": "AI analysis is unavailable because diagnostic evidence exceeded the configured input limit.",
 }
+
+logger = logging.getLogger(__name__)
 
 
 def unavailable_analysis(reason: str) -> AIAnalysisUnavailable:
@@ -35,8 +38,48 @@ def unavailable_analysis(reason: str) -> AIAnalysisUnavailable:
     return AIAnalysisUnavailable(reason=reason, message=_UNAVAILABLE_MESSAGES[reason])
 
 
-def _evidence_is_grounded(analysis: AIAnalysis, evidence_corpus: str) -> bool:
-    return all(item in evidence_corpus for item in analysis.evidence)
+def _evidence_match_count(
+    analysis: AIAnalysis,
+    evidence_corpus: str,
+    serialized_evidence: str,
+) -> int:
+    """Count evidence excerpts found verbatim in sanitized report values or JSON."""
+    return sum(
+        item in evidence_corpus or item in serialized_evidence
+        for item in analysis.evidence
+    )
+
+
+def _log_validation_failure(
+    stage: str,
+    *,
+    field_names=(),
+    error_types=(),
+    evidence_count=None,
+    grounded_count=None,
+) -> None:
+    """Log validation metadata only; never include model output or report data."""
+    logger.warning(
+        "AI analysis rejected: validation_stage=%s field_names=%s error_types=%s "
+        "evidence_count=%s grounded_count=%s",
+        stage,
+        ",".join(field_names) or "none",
+        ",".join(error_types) or "none",
+        evidence_count if evidence_count is not None else "unavailable",
+        grounded_count if grounded_count is not None else "unavailable",
+    )
+
+
+def _validation_metadata(error: ValidationError):
+    errors = error.errors(include_input=False)
+    field_names = sorted(
+        {
+            ".".join(str(part) for part in item.get("loc", ())) or "root"
+            for item in errors
+        }
+    )
+    error_types = sorted({str(item.get("type", "unknown")) for item in errors})
+    return field_names, error_types
 
 
 def _sanitize_analysis_output(analysis: AIAnalysis) -> AIAnalysis:
@@ -85,13 +128,48 @@ async def analyze_diagnostic(report: Dict[str, Any]) -> AnalysisResult:
         return unavailable_analysis("provider_error")
 
     if not raw_output or not raw_output.strip():
+        _log_validation_failure("empty_response")
         return unavailable_analysis("empty_response")
     try:
         analysis = AIAnalysis.model_validate_json(raw_output)
-    except (ValueError, ValidationError, TypeError):
+    except ValidationError as error:
+        field_names, error_types = _validation_metadata(error)
+        stage = "json_parse" if "json_invalid" in error_types else "pydantic_schema"
+        _log_validation_failure(
+            stage,
+            field_names=field_names,
+            error_types=error_types,
+        )
         return unavailable_analysis("invalid_output")
-    analysis = _sanitize_analysis_output(analysis)
-    if not _evidence_is_grounded(analysis, evidence_corpus):
+    except (ValueError, TypeError):
+        _log_validation_failure("json_parse")
+        return unavailable_analysis("invalid_output")
+    try:
+        analysis = _sanitize_analysis_output(analysis)
+    except ValidationError as error:
+        field_names, error_types = _validation_metadata(error)
+        _log_validation_failure(
+            "output_sanitization",
+            field_names=field_names,
+            error_types=error_types,
+        )
+        return unavailable_analysis("invalid_output")
+    serialized_evidence = json.dumps(
+        evidence,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    grounded_count = _evidence_match_count(
+        analysis,
+        evidence_corpus,
+        serialized_evidence,
+    )
+    if grounded_count != len(analysis.evidence):
+        _log_validation_failure(
+            "evidence_grounding",
+            evidence_count=len(analysis.evidence),
+            grounded_count=grounded_count,
+        )
         return unavailable_analysis("invalid_output")
     return analysis
 

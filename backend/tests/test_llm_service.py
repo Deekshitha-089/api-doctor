@@ -166,6 +166,83 @@ def test_unverifiable_evidence_is_rejected(monkeypatch):
     assert result.reason == "invalid_output"
 
 
+@pytest.mark.parametrize(
+    "status_code,classification,response_body,output_kind,expected_available,expected_stage",
+    [
+        (404, "http_error", "", "grounded_error_json", True, None),
+        (200, "success", '{"ok":true,"message":"ready"}', "grounded_success_json", True, None),
+        (404, "http_error", "", "malformed_json", False, "json_parse"),
+        (200, "success", '{"ok":true}', "malformed_json", False, "json_parse"),
+        (404, "http_error", "", "schema_invalid", False, "pydantic_schema"),
+        (200, "success", '{"ok":true}', "schema_invalid", False, "pydantic_schema"),
+        (404, "http_error", "", "ungrounded", False, "evidence_grounding"),
+        (200, "success", '{"ok":true}', "ungrounded", False, "evidence_grounding"),
+    ],
+)
+def test_http_success_and_error_reports_have_stage_specific_ai_validation(
+    monkeypatch,
+    caplog,
+    status_code,
+    classification,
+    response_body,
+    output_kind,
+    expected_available,
+    expected_stage,
+):
+    use_test_settings(monkeypatch)
+    report = dict(
+        BASE_REPORT,
+        status_code=status_code,
+        classification=classification,
+        response_body=response_body,
+        diagnostic_message="The server returned HTTP {}.".format(status_code),
+    )
+
+    if output_kind == "grounded_error_json":
+        raw_output = valid_output(evidence=['"status_code":404'])
+    elif output_kind == "grounded_success_json":
+        raw_output = valid_output(evidence=['"ok":true'])
+    elif output_kind == "malformed_json":
+        raw_output = "not-json"
+    elif output_kind == "schema_invalid":
+        raw_output = valid_output(evidence=[str(status_code)], confidence=2.0)
+    else:
+        raw_output = valid_output(evidence=["an unrelated private database failure"])
+
+    monkeypatch.setattr(
+        service,
+        "create_provider",
+        lambda settings: StubProvider(settings, result=raw_output),
+    )
+    result = asyncio.run(service.analyze_diagnostic(report))
+
+    assert result.available is expected_available
+    if expected_available:
+        assert isinstance(result, AIAnalysis)
+        assert result.evidence
+    else:
+        assert isinstance(result, AIAnalysisUnavailable)
+        assert result.reason == "invalid_output"
+        assert "validation_stage={}".format(expected_stage) in caplog.text
+        assert "an unrelated private database failure" not in caplog.text
+
+
+def test_json_key_value_excerpt_from_sanitized_evidence_is_grounded(monkeypatch):
+    """A verbatim JSON member excerpt is grounded even if it is not a value alone."""
+    use_test_settings(monkeypatch)
+    raw_output = valid_output(evidence=['"status_code":500'])
+    monkeypatch.setattr(
+        service,
+        "create_provider",
+        lambda settings: StubProvider(settings, result=raw_output),
+    )
+
+    result = asyncio.run(service.analyze_diagnostic(BASE_REPORT))
+
+    assert result.available is True
+    assert result.evidence == ['"status_code":500']
+
+
 def test_empty_model_response_is_unavailable(monkeypatch):
     use_test_settings(monkeypatch)
     monkeypatch.setattr(
