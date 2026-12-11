@@ -1,6 +1,8 @@
-from typing import Dict, Literal, Optional
+from typing import Dict, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, HttpUrl
+
+from app.llm.schemas import AIAnalysis, AIAnalysisUnavailable
 
 
 class DiagnosticRequest(BaseModel):
@@ -24,3 +26,7 @@ class DiagnosticReport(BaseModel):
     response_body: Optional[str]
     body_truncated: bool
     diagnostic_message: str
+
+
+class DiagnosisResponse(DiagnosticReport):
+    ai_analysis: Union[AIAnalysis, AIAnalysisUnavailable] = Field(discriminator="available")

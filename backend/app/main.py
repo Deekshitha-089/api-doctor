@@ -2,7 +2,8 @@
 from fastapi import FastAPI
 
 from app.diagnostic_engine import diagnose
-from app.schemas import DiagnosticReport, DiagnosticRequest
+from app.llm.service import enrich_diagnostic_report
+from app.schemas import DiagnosisResponse, DiagnosticRequest
 
 app = FastAPI(
     title="API Doctor",
@@ -26,6 +27,7 @@ def health_check():
     }
 
 
-@app.post("/diagnose", response_model=DiagnosticReport)
+@app.post("/diagnose", response_model=DiagnosisResponse)
 async def diagnose_api(request: DiagnosticRequest):
-    return await diagnose(request)
+    diagnostic_report = await diagnose(request)
+    return await enrich_diagnostic_report(diagnostic_report)
